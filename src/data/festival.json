@@ -1,8 +1,4 @@
 {
-	"midAutumn": false,
-	"newYear": false,
-	"nationalDay": false,
 	"autoPlay": true,
-	"autoPlayAllPages": false,
-	"autoSchedule": true
+	"autoPlayAllPages": false
 }

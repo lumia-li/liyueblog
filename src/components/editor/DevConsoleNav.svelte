@@ -3,7 +3,7 @@ import { getDeveloperModeEnabled } from "@utils/setting-utils";
 import { url } from "@utils/url-utils";
 import { onMount } from "svelte";
 
-export let active: "festival" | "editor";
+export let active: "seasonal" | "editor";
 
 let devEnabled = false;
 
@@ -16,10 +16,10 @@ onMount(() => {
 	<nav class="dev-console-nav card-base onload-animation">
 		<a
 			class="dev-console-tab"
-			class:is-active={active === "festival"}
+			class:is-active={active === "seasonal"}
 			href={url("/dev")}
 		>
-			节日效果
+			季节效果
 		</a>
 		<a
 			class="dev-console-tab"

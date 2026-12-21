@@ -1,11 +1,11 @@
 <script lang="ts">
 import {
-	FESTIVAL_SETTINGS_CHANGE_EVENT,
-	type FestivalFlags,
 	type FestivalMode,
-	resolveFestivalFlags,
-	resolveFestivalMode,
-} from "@utils/festival-settings";
+	getBeijingDayText,
+	isFestivalDay,
+	resolveSeasonalState,
+	watchSeasonalDayChange,
+} from "@utils/seasonal-effects";
 import { onMount } from "svelte";
 import { cubicOut } from "svelte/easing";
 import { fade } from "svelte/transition";
@@ -28,33 +28,12 @@ type FestivalFlower = {
 	rockTime: string;
 };
 
-/* ==================================================================
- * 节日开关
- * ------------------------------------------------------------------
- * 开关值来自仓库里的 src/data/festival.json：站内开发者控制台 /dev 可以切换，
- * 保存后提交配置并触发重新部署，全站生效。
- * 部署完成前，本机会先用「本机预览」立即生效（两者一致时自动清理预览）。
- *
- * 开启节日后，按钮统一走这套逻辑：
- *   「🏮 灯笼已关」纸片 → 悬停撕纸 → 露出节日按钮 → 点击触发节日效果 + 弹文字
- *   → 长按倒放撕纸、把纸片贴回去
- *     中秋 = 露出「🌕 中秋快乐」，点击放飞中秋灯笼雨
- *     新年 = 露出「🏮 新年快乐」，点击挂出顶部 4 个新年灯笼
- *     国庆 = 露出「🌼 国庆快乐」，点击撒下一轮国庆花朵
- *
- * 三个节日都关闭时，按钮回到原来的「躲开点击 + 连点 5 次消失」彩蛋。
- * ================================================================== */
-const BUILD_FESTIVAL_FLAGS: FestivalFlags = {
-	midAutumn: festivalConfig.midAutumn,
-	newYear: festivalConfig.newYear,
-	nationalDay: festivalConfig.nationalDay,
-	autoPlay: festivalConfig.autoPlay,
-	autoPlayAllPages: festivalConfig.autoPlayAllPages,
-	autoSchedule: festivalConfig.autoSchedule,
-};
+const FESTIVAL_AUTO_PLAY = festivalConfig.autoPlay;
+const FESTIVAL_AUTO_PLAY_ALL_PAGES = festivalConfig.autoPlayAllPages;
 
-let festivalMode: FestivalMode = resolveFestivalMode(BUILD_FESTIVAL_FLAGS);
-/* ================================================================== */
+// 首屏统一先按「无节日」渲染，避免把构建期的日期快照写进静态 HTML；
+// 真实模式在 onMount 里按浏览器当前时间解析。
+let festivalMode: FestivalMode = "none";
 
 // 旧版本把灯笼/按钮状态持久化进了 localStorage，现在只用于清理，不再读写
 const LEGACY_LANTERN_ENABLED_KEY = "lanternEnabled";
@@ -129,32 +108,7 @@ const NATIONAL_DAY_ROCK_JITTER_S = 0.35;
 const WAIFU_MESSAGE_DURATION_MS = 5000;
 const WAIFU_SLEEP_STORAGE_KEY = "Sleepy";
 
-// 农历月日：用运行环境内置的农历日历算，不引第三方库
-function getLunarDate(now: Date): { month: number; day: number } | null {
-	try {
-		const parts = new Intl.DateTimeFormat("en-u-ca-chinese", {
-			month: "numeric",
-			day: "numeric",
-		}).formatToParts(now);
-		const month = Number(parts.find((part) => part.type === "month")?.value);
-		const day = Number(parts.find((part) => part.type === "day")?.value);
-		if (!Number.isFinite(month) || !Number.isFinite(day)) return null;
-		return { month, day };
-	} catch {
-		return null;
-	}
-}
-
-// 今天是不是农历某月某日（如八月十五）
-function isLunarFestivalDay(now: Date, month: number, day: number): boolean {
-	const lunar = getLunarDate(now);
-	return lunar !== null && lunar.month === month && lunar.day === day;
-}
-
-// 今天是不是公历某月某日（如 10 月 1 日）
-function isSolarDay(now: Date, month: number, day: number): boolean {
-	return now.getMonth() + 1 === month && now.getDate() === day;
-}
+// 农历/公历节日判断统一走 seasonal-effects，和自动开关、官方日期校正保持一致
 
 type WaifuFestivalLines = {
 	/** 今天是不是这个节日的真实日子 */
@@ -170,7 +124,7 @@ const WAIFU_FESTIVAL_LINES: Record<
 	WaifuFestivalLines
 > = {
 	"mid-autumn": {
-		isFestivalDay: (now) => isLunarFestivalDay(now, 8, 15),
+		isFestivalDay: (now) => isFestivalDay(now, "midAutumn"),
 		dateLine: "今天是{date}，<span>中秋节</span>哦~有没有吃月饼或者看看月亮呀?",
 		sleepyDateLine:
 			"唔……今天{date}呀……<span>中秋节</span>……（打哈欠）月亮好圆……",
@@ -188,7 +142,7 @@ const WAIFU_FESTIVAL_LINES: Record<
 		],
 	},
 	"new-year": {
-		isFestivalDay: (now) => isLunarFestivalDay(now, 1, 1),
+		isFestivalDay: (now) => isFestivalDay(now, "newYear"),
 		dateLine: "今天是{date}，<span>春节</span>哦~ 新年快乐，红包拿来呀！",
 		sleepyDateLine: "唔……今天{date}呀……<span>春节</span>……（打哈欠）红包……",
 		awake: [
@@ -205,7 +159,7 @@ const WAIFU_FESTIVAL_LINES: Record<
 		],
 	},
 	"national-day": {
-		isFestivalDay: (now) => isSolarDay(now, 10, 1),
+		isFestivalDay: (now) => isFestivalDay(now, "nationalDay"),
 		dateLine: "今天是{date}，<span>国庆节</span>哦~假期要好好休息呀！",
 		sleepyDateLine: "唔……今天{date}呀……<span>国庆节</span>……（打哈欠）假期……",
 		awake: [
@@ -547,10 +501,10 @@ function isWaifuSleeping(): boolean {
 	}
 }
 
-// 今天的日期，如「9月25日」
+// 今天的日期（北京时间），如「9月25日」
 function getTodayLabel(): string {
-	const today = new Date();
-	return `${today.getMonth() + 1}月${today.getDate()}日`;
+	const [, month, day] = getBeijingDayText().split("-").map(Number);
+	return `${month}月${day}日`;
 }
 
 // 当前节日该说的台词：今天真是这个节日才加带日期那句，其余时候说普通（或瞌睡）台词
@@ -948,18 +902,14 @@ function scheduleFestivalAutoPlay() {
 	}, FESTIVAL_AUTOPLAY_DELAY_MS);
 }
 
-/**
- * 计算当前该用哪种节日模式：构建期配置优先被「本机即时预览」覆盖
- */
 function applyFestivalMode() {
-	const flags = resolveFestivalFlags(BUILD_FESTIVAL_FLAGS);
-	const next = resolveFestivalMode(flags);
+	const next = resolveSeasonalState().festivalMode;
 	const modeChanged = next !== festivalMode;
 	const autoPlayChanged =
-		flags.autoPlay !== festivalAutoPlayEnabled ||
-		flags.autoPlayAllPages !== festivalAutoPlayAllPages;
-	festivalAutoPlayEnabled = flags.autoPlay;
-	festivalAutoPlayAllPages = flags.autoPlayAllPages;
+		FESTIVAL_AUTO_PLAY !== festivalAutoPlayEnabled ||
+		FESTIVAL_AUTO_PLAY_ALL_PAGES !== festivalAutoPlayAllPages;
+	festivalAutoPlayEnabled = FESTIVAL_AUTO_PLAY;
+	festivalAutoPlayAllPages = FESTIVAL_AUTO_PLAY_ALL_PAGES;
 
 	if (modeChanged) {
 		resetFestivalState();
@@ -1003,15 +953,11 @@ onMount(() => {
 		scheduleFestivalAutoPlay();
 	}
 
-	// 控制台保存后广播事件，这里立刻切到新效果
-	window.addEventListener(FESTIVAL_SETTINGS_CHANGE_EVENT, applyFestivalMode);
+	const stopWatchingSeason = watchSeasonalDayChange(() => applyFestivalMode());
 	window.addEventListener("resize", handleResize);
 
 	return () => {
-		window.removeEventListener(
-			FESTIVAL_SETTINGS_CHANGE_EVENT,
-			applyFestivalMode,
-		);
+		stopWatchingSeason();
 		window.removeEventListener("resize", handleResize);
 		if (lanternToastTimeout) {
 			clearTimeout(lanternToastTimeout);
