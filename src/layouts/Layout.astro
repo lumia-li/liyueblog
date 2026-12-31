@@ -5,6 +5,7 @@ import "@fontsource/roboto/700.css";
 
 import ConfigCarrier from "@components/ConfigCarrier.astro";
 import Lantern from "@components/widget/Lantern.svelte";
+import NewYearClickEffect from "@components/widget/NewYearClickEffect.svelte";
 import RainEffect from "@components/widget/RainEffect.svelte";
 import SnowEffect from "@components/widget/SnowEffect.svelte";
 import { BACKGROUND_OPTIONS } from "@utils/background-utils";
@@ -977,6 +978,7 @@ const homeBannerHeight = "56vh";
 		<Lantern client:load />
 		<RainEffect client:load />
 		<SnowEffect client:load />
+		<NewYearClickEffect client:load />
 		<slot />
 
 		<!-- increase the page height during page transition to prevent the scrolling animation from jumping -->
