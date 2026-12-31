@@ -6,6 +6,7 @@ import {
 	verifyBacklink,
 	type UrlCheck,
 } from "@utils/link-check";
+import { checkRateLimit, getClientIp } from "@utils/rate-limit";
 import type { APIRoute } from "astro";
 import { friendLinkConfig } from "../../data/friend-links";
 
@@ -35,12 +36,8 @@ export type FieldCheck = {
 	message?: string;
 };
 
-const RATE_LIMIT_WINDOW_MS = 60_000;
-// 失焦就会查一次，所以限流比提交接口宽松
 const RATE_LIMIT_MAX_REQUESTS = 30;
 const LIMITS = { url: 200, avatar: 300, backlink: 200 } as const;
-
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function json(status: number, payload: Record<string, unknown>): Response {
 	return new Response(JSON.stringify(payload), {
@@ -50,29 +47,6 @@ function json(status: number, payload: Record<string, unknown>): Response {
 			"Cache-Control": "no-store",
 		},
 	});
-}
-
-function getClientIp(request: Request): string {
-	const forwarded = request.headers.get("x-forwarded-for") || "";
-	const first = forwarded.split(",")[0]?.trim();
-	if (first) return first;
-	return request.headers.get("x-real-ip") || request.headers.get("cf-connecting-ip") || "unknown";
-}
-
-function checkRateLimit(key: string): boolean {
-	const now = Date.now();
-	const bucket = rateBuckets.get(key);
-	if (!bucket || now > bucket.resetAt) {
-		rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-		if (rateBuckets.size > 2000) {
-			for (const [bucketKey, value] of rateBuckets) {
-				if (now > value.resetAt) rateBuckets.delete(bucketKey);
-			}
-		}
-		return true;
-	}
-	bucket.count += 1;
-	return bucket.count <= RATE_LIMIT_MAX_REQUESTS;
 }
 
 function readText(value: unknown, maxLength: number): string {
@@ -115,7 +89,13 @@ function failureToCheck(result: UrlCheck, label: string): FieldCheck {
 }
 
 export const POST: APIRoute = async ({ request }) => {
-	if (!checkRateLimit(getClientIp(request))) {
+	if (
+		!(await checkRateLimit({
+			key: `friend-link-check:${getClientIp(request)}`,
+			limit: RATE_LIMIT_MAX_REQUESTS,
+			windowSec: 60,
+		}))
+	) {
 		return json(429, { ok: false, message: "检测太频繁了，请稍后再试" });
 	}
 

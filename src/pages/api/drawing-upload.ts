@@ -1,9 +1,17 @@
+import { checkRateLimit, getClientIp } from "@utils/rate-limit";
 import type { APIRoute } from "astro";
 
 export const prerender = false;
 
 const MAX_UPLOAD_SIZE_BYTES = 2 * 1024 * 1024;
+const MAX_BODY_BYTES = 4 * 1024 * 1024;
 const ALLOWED_IMAGE_MIME_TYPES = new Set(["image/png"]);
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+function isPngBuffer(buffer: Buffer): boolean {
+	if (buffer.length < PNG_SIGNATURE.length) return false;
+	return PNG_SIGNATURE.every((byte, index) => buffer[index] === byte);
+}
 
 function json(status: number, payload: Record<string, unknown>) {
 	return new Response(JSON.stringify(payload), {
@@ -83,6 +91,41 @@ function buildDrawingRepoPath(): string {
 }
 
 export const POST: APIRoute = async ({ request }) => {
+	const contentLength = Number.parseInt(
+		request.headers.get("content-length") || "0",
+		10,
+	);
+	if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+		return json(413, { ok: false, message: "Drawing is too large" });
+	}
+
+	const ip = getClientIp(request);
+	const today = new Date().toISOString().slice(0, 10);
+	const [allowedByIp, allowedByDay] = await Promise.all([
+		checkRateLimit({
+			key: `drawing-ip:${ip}`,
+			limit: 10,
+			windowSec: 600,
+		}),
+		checkRateLimit({
+			key: `drawing-day:${today}`,
+			limit: 60,
+			windowSec: 86400,
+		}),
+	]);
+	if (!allowedByIp) {
+		return json(429, {
+			ok: false,
+			message: "上传太频繁了，请稍后再试",
+		});
+	}
+	if (!allowedByDay) {
+		return json(429, {
+			ok: false,
+			message: "今天涂鸦上传次数已达上限，请明天再试",
+		});
+	}
+
 	let body: Record<string, unknown>;
 	try {
 		body = await request.json();
@@ -120,6 +163,10 @@ export const POST: APIRoute = async ({ request }) => {
 
 	if (binaryBuffer.byteLength <= 0 || binaryBuffer.byteLength > MAX_UPLOAD_SIZE_BYTES) {
 		return json(413, { ok: false, message: "Drawing is too large" });
+	}
+
+	if (!isPngBuffer(binaryBuffer)) {
+		return json(400, { ok: false, message: "Invalid PNG image" });
 	}
 
 	const githubToken = import.meta.env.GITHUB_TOKEN;

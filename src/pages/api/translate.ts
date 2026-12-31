@@ -1,4 +1,5 @@
 import { SUPPORTED_LANGUAGE_CODES } from "@i18n/translate/languages";
+import { checkRateLimit, getClientIp } from "@utils/rate-limit";
 import {
 	TRANSLATE_LIMITS,
 	normalizeTranslateRequest,
@@ -26,11 +27,8 @@ import type { APIRoute } from "astro";
  */
 export const prerender = false;
 
-const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 90;
 const MAX_BODY_BYTES = 512 * 1024;
-
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function json(status: number, payload: unknown): Response {
 	return new Response(JSON.stringify(payload), {
@@ -47,33 +45,14 @@ function errorResponse(status: number, message: string, code?: string): Response
 	return json(status, payload);
 }
 
-function getClientIp(request: Request): string {
-	const forwarded = request.headers.get("x-forwarded-for") || "";
-	const first = forwarded.split(",")[0]?.trim();
-	if (first) return first;
-	return request.headers.get("x-real-ip") || request.headers.get("cf-connecting-ip") || "unknown";
-}
-
-function checkRateLimit(key: string): boolean {
-	const now = Date.now();
-	const bucket = rateBuckets.get(key);
-
-	if (!bucket || now > bucket.resetAt) {
-		rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-		if (rateBuckets.size > 5000) {
-			for (const [bucketKey, value] of rateBuckets) {
-				if (now > value.resetAt) rateBuckets.delete(bucketKey);
-			}
-		}
-		return true;
-	}
-
-	bucket.count += 1;
-	return bucket.count <= RATE_LIMIT_MAX_REQUESTS;
-}
-
 export const POST: APIRoute = async ({ request }) => {
-	if (!checkRateLimit(getClientIp(request))) {
+	if (
+		!(await checkRateLimit({
+			key: `translate:${getClientIp(request)}`,
+			limit: RATE_LIMIT_MAX_REQUESTS,
+			windowSec: 60,
+		}))
+	) {
 		return errorResponse(429, "请求过于频繁，请稍后再试", "RATE_LIMITED");
 	}
 

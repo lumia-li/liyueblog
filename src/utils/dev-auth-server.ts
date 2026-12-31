@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/i;
 
@@ -26,6 +26,12 @@ function safeEqualHex(left: string, right: string): boolean {
 	return diff === 0;
 }
 
+function safeEqualText(left: string, right: string): boolean {
+	const leftDigest = createHash("sha256").update(left, "utf8").digest();
+	const rightDigest = createHash("sha256").update(right, "utf8").digest();
+	return timingSafeEqual(leftDigest, rightDigest);
+}
+
 export function matchDevCredential(input: {
 	devCode?: string;
 	devCodeHash?: string;
@@ -40,5 +46,5 @@ export function matchDevCredential(input: {
 	if (!providedCode) {
 		return false;
 	}
-	return providedCode === input.expectedCode;
+	return safeEqualText(providedCode, input.expectedCode);
 }

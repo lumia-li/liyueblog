@@ -170,11 +170,13 @@ async function loadRemote() {
 		setStatus("error", "没找到开发者口令，请重新解锁");
 		return;
 	}
-	try {
-		const response = await fetch(
-			`/api/dev/festival?devCodeHash=${encodeURIComponent(credential)}`,
-			{ headers: { Accept: "application/json" } },
-		);
+		try {
+			const response = await fetch("/api/dev/festival", {
+				headers: {
+					Accept: "application/json",
+					"x-dev-credential": credential,
+				},
+			});
 		const { data, parsed } = await readResponseFlags(response);
 		if (!response.ok || !data?.ok || !parsed) {
 			setStatus("error", data?.message || `读取失败（${response.status}）`);

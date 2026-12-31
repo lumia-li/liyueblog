@@ -14,6 +14,7 @@ import {
 	normalizeFriendTags,
 } from "@utils/friend-text";
 import { collectAvatarCandidates, faviconCandidate, fetchUrl, verifyBacklink } from "@utils/link-check";
+import { checkRateLimit, getClientIp } from "@utils/rate-limit";
 import type { APIRoute } from "astro";
 import { friendLinkConfig } from "../../data/friend-links";
 
@@ -56,8 +57,8 @@ import { friendLinkConfig } from "../../data/friend-links";
  */
 export const prerender = false;
 
-const RATE_LIMIT_WINDOW_MS = 10 * 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 5;
+const RATE_LIMIT_WINDOW_SEC = 600;
 const MAX_BODY_BYTES = 8 * 1024;
 
 const LIMITS = {
@@ -103,8 +104,6 @@ type ApplicationDraft = {
 	tags: string[];
 };
 
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-
 function json(status: number, payload: Record<string, unknown>): Response {
 	return new Response(JSON.stringify(payload), {
 		status,
@@ -113,36 +112,6 @@ function json(status: number, payload: Record<string, unknown>): Response {
 			"Cache-Control": "no-store",
 		},
 	});
-}
-
-function getClientIp(request: Request): string {
-	const forwarded = request.headers.get("x-forwarded-for") || "";
-	const first = forwarded.split(",")[0]?.trim();
-	if (first) return first;
-	return (
-		request.headers.get("x-real-ip") ||
-		request.headers.get("cf-connecting-ip") ||
-		"unknown"
-	);
-}
-
-function checkRateLimit(key: string): boolean {
-	const now = Date.now();
-	const bucket = rateBuckets.get(key);
-
-	if (!bucket || now > bucket.resetAt) {
-		rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-		// 防止 Map 无限增长（Serverless 实例会被复用，需要自己清理）
-		if (rateBuckets.size > 2000) {
-			for (const [bucketKey, value] of rateBuckets) {
-				if (now > value.resetAt) rateBuckets.delete(bucketKey);
-			}
-		}
-		return true;
-	}
-
-	bucket.count += 1;
-	return bucket.count <= RATE_LIMIT_MAX_REQUESTS;
 }
 
 /**
@@ -249,7 +218,13 @@ function parseApplication(raw: unknown): ParseResult {
 }
 
 export const POST: APIRoute = async ({ request }) => {
-	if (!checkRateLimit(getClientIp(request))) {
+	if (
+		!(await checkRateLimit({
+			key: `friend-apply:${getClientIp(request)}`,
+			limit: RATE_LIMIT_MAX_REQUESTS,
+			windowSec: RATE_LIMIT_WINDOW_SEC,
+		}))
+	) {
 		return json(429, {
 			ok: false,
 			message: "提交太频繁了，请过一会儿再试～",

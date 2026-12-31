@@ -76,22 +76,3 @@ export const POST: APIRoute = async ({ request }) => {
 		return json(400, { ok: false, message: "Invalid request format" });
 	}
 };
-
-export const GET: APIRoute = async ({ request }) => {
-	const expectedCode = import.meta.env.DEV_EDITOR_CODE;
-	if (!expectedCode) {
-		return json(500, { ok: false, message: "Server misconfigured: DEV_EDITOR_CODE not set" });
-	}
-	const url = new URL(request.url);
-	const payload: VerifyPayload = {
-		devCode: url.searchParams.get("devCode") || "",
-		devCodeHash: url.searchParams.get("devCodeHash") || "",
-	};
-	if (!(payload.devCode || payload.devCodeHash)) {
-		return json(400, { ok: false, message: "Missing code" });
-	}
-	if (!isValidPayload(payload, expectedCode)) {
-		return json(403, { ok: false, message: "Invalid code" });
-	}
-	return json(200, { ok: true });
-};

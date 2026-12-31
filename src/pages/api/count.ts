@@ -5,6 +5,7 @@
 //   UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN（也兼容 KV_REST_API_URL / KV_REST_API_TOKEN）
 // 每次 POST 只发一条 EVAL，去重、自增、读取全部在 Redis 端原子完成。
 import { createHash } from "node:crypto";
+import { checkRateLimit, getClientIp } from "@utils/rate-limit";
 import type { APIRoute } from "astro";
 
 export const prerender = false;
@@ -178,7 +179,7 @@ function toSnapshot(values: unknown[]): CountSnapshot {
 }
 
 // 只读：不做任何自增
-export const GET: APIRoute = async ({ url }) => {
+export const GET: APIRoute = async ({ url, request }) => {
 	const env = getRedisEnv();
 	if (!env) {
 		return json(503, {
@@ -186,6 +187,16 @@ export const GET: APIRoute = async ({ url }) => {
 			message:
 				"未配置计数存储：请在 Vercel 集成 Upstash Redis（需要 UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN）",
 		});
+	}
+
+	if (
+		!(await checkRateLimit({
+			key: `count-get:${getClientIp(request)}`,
+			limit: 240,
+			windowSec: 60,
+		}))
+	) {
+		return json(429, { ok: false, message: "请求过于频繁，请稍后再试" });
 	}
 
 	const path = normalizePath(url.searchParams.get("path"));
@@ -214,6 +225,16 @@ export const POST: APIRoute = async ({ request }) => {
 			message:
 				"未配置计数存储：请在 Vercel 集成 Upstash Redis（需要 UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN）",
 		});
+	}
+
+	if (
+		!(await checkRateLimit({
+			key: `count-post:${getClientIp(request)}`,
+			limit: 120,
+			windowSec: 60,
+		}))
+	) {
+		return json(429, { ok: false, message: "请求过于频繁，请稍后再试" });
 	}
 
 	let path = "/";

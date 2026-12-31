@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 
 /**
  * 友链申请的「查询凭证」。
@@ -7,14 +7,19 @@ import { createHmac } from "node:crypto";
  * 申请人把它存在本地，之后凭它查询自己的申请状态（审核中 / 已通过 / 未通过）。
  * 加签名是为了防止有人拿别人的域名直接来查。
  *
- * 签名密钥用独立的 FRIEND_APPLY_SECRET（不要再复用 GITHUB_TOKEN）。
+ * 签名密钥优先用独立的 FRIEND_APPLY_SECRET（不要再复用 GITHUB_TOKEN）；
+ * 都没配置时用进程内随机密钥兜底（重启后旧凭证失效），避免使用可被猜到的固定字符串。
  */
+let processFallbackSecret: string | null = null;
+
 function secret(): string {
-	return String(
-		import.meta.env.FRIEND_APPLY_SECRET ||
-			import.meta.env.GITHUB_TOKEN ||
-			"friend-apply-dev-secret",
-	);
+	const configured =
+		import.meta.env.FRIEND_APPLY_SECRET || import.meta.env.GITHUB_TOKEN;
+	if (configured) return String(configured);
+	if (!processFallbackSecret) {
+		processFallbackSecret = randomBytes(32).toString("hex");
+	}
+	return processFallbackSecret;
 }
 
 const SLUG_PATTERN = /^[a-z0-9.-]{1,80}$/;

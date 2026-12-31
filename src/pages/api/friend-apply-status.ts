@@ -1,5 +1,6 @@
 import { verifyStatusToken } from "@utils/friend-apply-token";
 import { isFriendDataConfigured, readFriendFile } from "@utils/friend-data";
+import { checkRateLimit, getClientIp } from "@utils/rate-limit";
 import type { APIRoute } from "astro";
 
 /**
@@ -28,9 +29,7 @@ const cache = new Map<string, { at: number; payload: Record<string, unknown> }>(
 
 // 这个接口是公开的（没有登录态），每次查询都要读数据仓库，
 // 所以必须限流。正常使用：打开页面 1 次 + 每分钟轮询 1 次。
-const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX_REQUESTS = 20;
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function json(status: number, payload: Record<string, unknown>): Response {
 	return new Response(JSON.stringify(payload), {
@@ -42,37 +41,14 @@ function json(status: number, payload: Record<string, unknown>): Response {
 	});
 }
 
-function getClientIp(request: Request): string {
-	const forwarded = request.headers.get("x-forwarded-for") || "";
-	const first = forwarded.split(",")[0]?.trim();
-	if (first) return first;
-	return (
-		request.headers.get("x-real-ip") ||
-		request.headers.get("cf-connecting-ip") ||
-		"unknown"
-	);
-}
-
-function checkRateLimit(key: string): boolean {
-	const now = Date.now();
-	const bucket = rateBuckets.get(key);
-
-	if (!bucket || now > bucket.resetAt) {
-		rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
-		if (rateBuckets.size > 2000) {
-			for (const [bucketKey, value] of rateBuckets) {
-				if (now > value.resetAt) rateBuckets.delete(bucketKey);
-			}
-		}
-		return true;
-	}
-
-	bucket.count += 1;
-	return bucket.count <= RATE_LIMIT_MAX_REQUESTS;
-}
-
 export const GET: APIRoute = async ({ request }) => {
-	if (!checkRateLimit(getClientIp(request))) {
+	if (
+		!(await checkRateLimit({
+			key: `friend-apply-status:${getClientIp(request)}`,
+			limit: RATE_LIMIT_MAX_REQUESTS,
+			windowSec: 60,
+		}))
+	) {
 		return json(429, { ok: false, message: "查询太频繁了，请过一会儿再试" });
 	}
 

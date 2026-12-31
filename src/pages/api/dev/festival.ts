@@ -246,8 +246,14 @@ export const GET: APIRoute = async ({ request }) => {
 
 	const url = new URL(request.url);
 	const credentials = readCredentials({
-		devCode: url.searchParams.get("devCode"),
-		devCodeHash: url.searchParams.get("devCodeHash"),
+		devCode:
+			url.searchParams.get("devCode") ||
+			request.headers.get("x-dev-code") ||
+			"",
+		devCodeHash:
+			url.searchParams.get("devCodeHash") ||
+			request.headers.get("x-dev-credential") ||
+			"",
 	});
 	if (!isAuthorized(credentials, expectedCode)) {
 		return json(403, { ok: false, message: "开发者口令校验失败" });

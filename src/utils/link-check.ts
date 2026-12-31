@@ -164,15 +164,28 @@ const PRIVATE_V4 = [
 ];
 
 function isPrivateAddress(address: string): boolean {
-	const ip = address.trim().toLowerCase();
-	if (ip.includes(":")) {
-		if (ip === "::1" || ip === "::") return true;
-		if (/^f[cd]/.test(ip)) return true; // 唯一本地地址 fc00::/7
-		if (/^fe[89ab]/.test(ip)) return true; // 链路本地 fe80::/10
-		const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-		return mapped ? isPrivateAddress(mapped[1]) : false;
+	let ip = address.trim().toLowerCase();
+	if (ip.startsWith("[") && ip.endsWith("]")) {
+		ip = ip.slice(1, -1);
 	}
-	return PRIVATE_V4.some((pattern) => pattern.test(ip));
+	if (!ip.includes(":")) {
+		return PRIVATE_V4.some((pattern) => pattern.test(ip));
+	}
+	if (ip === "::1" || ip === "::") return true;
+	if (/^f[cd]/.test(ip)) return true; // 唯一本地地址 fc00::/7
+	if (/^fe[89ab]/.test(ip)) return true; // 链路本地 fe80::/10
+	if (/^ff/.test(ip)) return true; // 组播 ff00::/8
+	// IPv4 映射地址：::ffff:127.0.0.1 或 ::ffff:7f00:1
+	const dotted = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+	if (dotted) return isPrivateAddress(dotted[1]);
+	const hex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+	if (hex) {
+		const hi = Number.parseInt(hex[1], 16);
+		const lo = Number.parseInt(hex[2], 16);
+		const v4 = `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+		return isPrivateAddress(v4);
+	}
+	return false;
 }
 
 function isBlockedHostname(hostname: string): boolean {
@@ -218,16 +231,21 @@ async function guardUrl(rawUrl: string): Promise<GuardResult> {
 		};
 	}
 	try {
-		const { address } = await dns.lookup(parsed.hostname);
-		if (isPrivateAddress(address)) {
-			return {
-				ok: false,
-				info: {
-					reason: "这个地址指向内网，已拒绝检测",
-					detail: `blocked ip ${address}`,
-					ambiguous: false,
-				},
-			};
+		const records = await dns.lookup(parsed.hostname, {
+			all: true,
+			verbatim: true,
+		});
+		for (const record of records) {
+			if (isPrivateAddress(record.address)) {
+				return {
+					ok: false,
+					info: {
+						reason: "这个地址指向内网，已拒绝检测",
+						detail: `blocked ip ${record.address}`,
+						ambiguous: false,
+					},
+				};
+			}
 		}
 	} catch {
 		// 解析不了就交给后面的 fetch 去报「域名解析失败」，这里不拦
@@ -242,43 +260,117 @@ async function guardUrl(rawUrl: string): Promise<GuardResult> {
  * @param timeoutMs 超时（默认 8 秒）；多个检测并行跑，整体耗时取最慢的那个
  * @param wantBody  是否需要页面内容（只有双向链接检测才需要）
  */
+const MAX_REDIRECTS = 3;
+
 export async function fetchUrl(
 	url: string,
 	options: { timeoutMs?: number; wantBody?: boolean } = {},
 ): Promise<UrlCheck & { body?: string }> {
 	const { timeoutMs = 8000, wantBody = false } = options;
-
-	// 先过安全闸：挡掉内网/本机地址
-	const guard = await guardUrl(url);
-	if (!guard.ok) {
-		return { ok: false, reason: guard.info.reason, error: guard.info.detail, ambiguous: false };
-	}
+	const deadline = Date.now() + timeoutMs;
+	let currentUrl = url;
 
 	try {
-		const response = await fetch(url, {
-			headers: requestHeaders(),
-			redirect: "follow",
-			signal: AbortSignal.timeout(timeoutMs),
-		});
+		for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+			// 每一跳（含重定向目标）都重新过安全闸：挡掉内网/本机地址
+			const guard = await guardUrl(currentUrl);
+			if (!guard.ok) {
+				return {
+					ok: false,
+					reason: guard.info.reason,
+					error: guard.info.detail,
+					ambiguous: false,
+				};
+			}
 
-		const ok = response.status < 400;
-		const info = ok ? null : describeStatus(response.status);
-		const result: UrlCheck & { body?: string } = {
-			ok,
-			status: response.status,
-			finalUrl: response.url || url,
-			contentType: (response.headers.get("content-type") || "").toLowerCase(),
-			...(info ? { reason: info.reason, error: info.detail, ambiguous: info.ambiguous } : {}),
-		};
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) {
+				return {
+					ok: false,
+					reason: "连接超时（站点太慢，或者拒绝了来自服务器的请求）",
+					error: "timeout",
+					ambiguous: true,
+				};
+			}
 
-		if (ok && wantBody) {
-			result.body = await readTextLimited(response, MAX_HTML_BYTES);
-		} else {
-			// 不需要正文就别把内容拉回来
-			await response.body?.cancel().catch(() => { });
+			const response = await fetch(currentUrl, {
+				headers: requestHeaders(),
+				redirect: "manual",
+				signal: AbortSignal.timeout(remaining),
+			});
+
+			if (response.status >= 300 && response.status < 400) {
+				const location = response.headers.get("location");
+				await response.body?.cancel().catch(() => { });
+				if (!location) {
+					return {
+						ok: false,
+						status: response.status,
+						reason: "对方站点返回了无效的重定向",
+						error: `HTTP ${response.status} missing location`,
+						ambiguous: true,
+					};
+				}
+				if (hop === MAX_REDIRECTS) {
+					return {
+						ok: false,
+						status: response.status,
+						reason: "重定向次数过多",
+						error: "too many redirects",
+						ambiguous: true,
+					};
+				}
+				let nextUrl: URL;
+				try {
+					nextUrl = new URL(location, currentUrl);
+				} catch {
+					return {
+						ok: false,
+						status: response.status,
+						reason: "重定向地址无效",
+						error: "invalid redirect location",
+						ambiguous: true,
+					};
+				}
+				if (nextUrl.protocol !== "http:" && nextUrl.protocol !== "https:") {
+					return {
+						ok: false,
+						status: response.status,
+						reason: "只支持 http / https 地址",
+						error: nextUrl.protocol,
+						ambiguous: false,
+					};
+				}
+				currentUrl = nextUrl.toString();
+				continue;
+			}
+
+			const ok = response.status < 400;
+			const info = ok ? null : describeStatus(response.status);
+			const result: UrlCheck & { body?: string } = {
+				ok,
+				status: response.status,
+				finalUrl: currentUrl,
+				contentType: (response.headers.get("content-type") || "").toLowerCase(),
+				...(info ? { reason: info.reason, error: info.detail, ambiguous: info.ambiguous } : {}),
+			};
+
+			if (ok && wantBody) {
+				result.body = await readTextLimited(response, MAX_HTML_BYTES);
+			} else {
+				// 不需要正文就别把内容拉回来
+				await response.body?.cancel().catch(() => { });
+			}
+
+			return result;
 		}
 
-		return result;
+		return {
+			ok: false,
+			reason: "重定向次数过多",
+			error: "too many redirects",
+			ambiguous: true,
+		};
 	} catch (error) {
 		const failure = describeFailure(error);
 		return {
