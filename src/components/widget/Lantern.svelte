@@ -1,5 +1,11 @@
 <script lang="ts">
 import {
+	FESTIVAL_SETTINGS_CHANGE_EVENT,
+	type FestivalFlags,
+	resolveEffectiveFestivalMode,
+	resolveFestivalFlags,
+} from "@utils/festival-settings";
+import {
 	type FestivalMode,
 	getBeijingDayText,
 	isFestivalDay,
@@ -28,8 +34,14 @@ type FestivalFlower = {
 	rockTime: string;
 };
 
-const FESTIVAL_AUTO_PLAY = festivalConfig.autoPlay;
-const FESTIVAL_AUTO_PLAY_ALL_PAGES = festivalConfig.autoPlayAllPages;
+const BUILD_FESTIVAL_FLAGS: FestivalFlags = {
+	midAutumn: festivalConfig.midAutumn,
+	newYear: festivalConfig.newYear,
+	nationalDay: festivalConfig.nationalDay,
+	snow: festivalConfig.snow,
+	autoPlay: festivalConfig.autoPlay,
+	autoPlayAllPages: festivalConfig.autoPlayAllPages,
+};
 
 // 首屏统一先按「无节日」渲染，避免把构建期的日期快照写进静态 HTML；
 // 真实模式在 onMount 里按浏览器当前时间解析。
@@ -903,13 +915,15 @@ function scheduleFestivalAutoPlay() {
 }
 
 function applyFestivalMode() {
-	const next = resolveSeasonalState().festivalMode;
+	const flags = resolveFestivalFlags(BUILD_FESTIVAL_FLAGS);
+	const autoState = resolveSeasonalState();
+	const next = resolveEffectiveFestivalMode(flags, autoState.festivalMode);
 	const modeChanged = next !== festivalMode;
 	const autoPlayChanged =
-		FESTIVAL_AUTO_PLAY !== festivalAutoPlayEnabled ||
-		FESTIVAL_AUTO_PLAY_ALL_PAGES !== festivalAutoPlayAllPages;
-	festivalAutoPlayEnabled = FESTIVAL_AUTO_PLAY;
-	festivalAutoPlayAllPages = FESTIVAL_AUTO_PLAY_ALL_PAGES;
+		flags.autoPlay !== festivalAutoPlayEnabled ||
+		flags.autoPlayAllPages !== festivalAutoPlayAllPages;
+	festivalAutoPlayEnabled = flags.autoPlay;
+	festivalAutoPlayAllPages = flags.autoPlayAllPages;
 
 	if (modeChanged) {
 		resetFestivalState();
@@ -954,10 +968,16 @@ onMount(() => {
 	}
 
 	const stopWatchingSeason = watchSeasonalDayChange(() => applyFestivalMode());
+	// 控制台保存/清除本机预览后广播事件，这里立刻切到新效果
+	window.addEventListener(FESTIVAL_SETTINGS_CHANGE_EVENT, applyFestivalMode);
 	window.addEventListener("resize", handleResize);
 
 	return () => {
 		stopWatchingSeason();
+		window.removeEventListener(
+			FESTIVAL_SETTINGS_CHANGE_EVENT,
+			applyFestivalMode,
+		);
 		window.removeEventListener("resize", handleResize);
 		if (lanternToastTimeout) {
 			clearTimeout(lanternToastTimeout);

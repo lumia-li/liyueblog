@@ -1,6 +1,25 @@
 <script lang="ts">
-import { resolveSeasonalState, watchSeasonalDayChange } from "@utils/seasonal-effects";
+import {
+	FESTIVAL_SETTINGS_CHANGE_EVENT,
+	type FestivalFlags,
+	resolveEffectiveSnowEnabled,
+	resolveFestivalFlags,
+} from "@utils/festival-settings";
+import {
+	resolveSeasonalState,
+	watchSeasonalDayChange,
+} from "@utils/seasonal-effects";
 import { onMount } from "svelte";
+import festivalConfig from "../../data/festival.json";
+
+const BUILD_FESTIVAL_FLAGS: FestivalFlags = {
+	midAutumn: festivalConfig.midAutumn,
+	newYear: festivalConfig.newYear,
+	nationalDay: festivalConfig.nationalDay,
+	snow: festivalConfig.snow,
+	autoPlay: festivalConfig.autoPlay,
+	autoPlayAllPages: festivalConfig.autoPlayAllPages,
+};
 
 type Snowflake = {
 	opacity: number;
@@ -105,25 +124,43 @@ function handleResize() {
 	measureCanvas();
 }
 
+function isSnowEnabled(autoEnabled: boolean): boolean {
+	return resolveEffectiveSnowEnabled(
+		resolveFestivalFlags(BUILD_FESTIVAL_FLAGS),
+		autoEnabled,
+	);
+}
+
+function syncSnow(autoEnabled = resolveSeasonalState().snowEnabled) {
+	if (isSnowEnabled(autoEnabled)) {
+		start();
+	} else {
+		stop();
+	}
+}
+
 onMount(() => {
 	if (!canvas) return;
 	ctx = canvas.getContext("2d");
 	if (!ctx) return;
 
-	if (resolveSeasonalState().snowEnabled) {
-		start();
-	}
+	syncSnow();
 	const stopWatching = watchSeasonalDayChange((state) => {
-		if (state.snowEnabled) {
-			start();
-		} else {
-			stop();
-		}
+		syncSnow(state.snowEnabled);
 	});
+	const handleSettingsChange = () => syncSnow();
+	window.addEventListener(
+		FESTIVAL_SETTINGS_CHANGE_EVENT,
+		handleSettingsChange,
+	);
 	window.addEventListener("resize", handleResize);
 
 	return () => {
 		stopWatching();
+		window.removeEventListener(
+			FESTIVAL_SETTINGS_CHANGE_EVENT,
+			handleSettingsChange,
+		);
 		stop();
 		window.removeEventListener("resize", handleResize);
 	};
